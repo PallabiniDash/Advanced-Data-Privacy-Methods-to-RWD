@@ -1,74 +1,91 @@
 ---
-title: "README"
-output: html_document
+title: "Differential Privacy Pipeline for ADNI Longitudinal Analysis"
+author: "Your Name"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
 ---
-# Differential Privacy Pipeline for Structured Synthea Data in R
 
-## Overview
+# Overview
 
-This project implements a Differential Privacy (DP) pipeline in R using structured sample data from Synthea. The pipeline downloads the latest Synthea CSV sample data, builds a patient-level analytic mart, applies Differential Privacy mechanisms to selected summaries, and evaluates the privacy-utility tradeoff.
+This project implements a Differential Privacy (DP) pipeline in R for ADNI-style longitudinal clinical data.
 
-The goal is to demonstrate how aggregate statistics and analysis outputs can be released with mathematically calibrated privacy protection while preserving useful analytical value.
+The goal is to preserve the scientific interpretation of the original ADNI models while formally protecting participant-level information. In this project, the participant is treated as the privacy unit, identified by `RID`, because each participant may contribute multiple repeated visits.
 
-## Purpose
+The pipeline is designed to be dynamic and reusable. Instead of hardcoding one dataset or one model, the analysis is driven by a configuration file that defines:
 
-This pipeline is designed to demonstrate Differential Privacy on structured healthcare-like data. Unlike traditional de-identification approaches that modify or suppress identifiers in a dataset, Differential Privacy protects released outputs by adding calibrated noise under a formal privacy budget.
+- privacy unit
+- model specifications
+- clipping bounds
+- privacy budget values
+- contribution limits
+- covariates
+- outcomes
 
-This project focuses on:
-- building a structured patient-level analytic mart from Synthea data
-- producing DP-protected summary outputs
-- comparing original and DP outputs
-- evaluating the privacy-utility tradeoff
+This allows the pipeline to be adapted to future datasets with minimal code changes.
 
-## Data Source
+# Background
 
-The pipeline uses publicly available Synthea sample data from the Synthea sample-data repository on GitHub.
+In healthcare and real-world evidence research, patient-level data is highly sensitive. Traditional de-identification methods remove or mask direct identifiers, but they may not provide formal protection against re-identification or linkage attacks.
 
-The current implementation downloads the latest CSV sample ZIP from the `downloads/latest` directory.
+Differential Privacy provides a mathematical framework for protecting individual-level information. The key idea is that the final output should not change too much when one participant is added or removed from the dataset.
 
-Key source tables used include:
-- patients
-- encounters
-- conditions
-- medications
-- procedures
-- observations
+In this project, Differential Privacy is applied at the participant level. This is important for ADNI because the data is longitudinal, meaning one participant may have multiple records across visits.
 
-## Pipeline Overview
+# ADNI Dataset
 
-The R pipeline consists of six steps:
+ADNI stands for Alzheimer's Disease Neuroimaging Initiative.
 
-1. `fetch_synthea.R`  
-   Downloads and extracts the latest Synthea CSV sample data.
+ADNI is a longitudinal research dataset used to study aging, mild cognitive impairment, Alzheimer’s disease, cognitive decline, imaging biomarkers, genetics, and clinical progression.
 
-2. `analyze_synthea.R`  
-   Profiles the raw data and builds a patient-level analytic mart with bounded variables for DP analysis.
+Typical ADNI data may include:
 
-3. `prepare_dp_queries.R`  
-   Defines the Differential Privacy release plan, including query types and privacy budget allocation.
+- participant ID (`RID`)
+- visit or time variable
+- cognitive outcomes such as `MMSE`, `ADAS13`, `CDRSB`
+- neuropsychiatric symptoms such as `NPIK`
+- demographics such as age, sex, and education
+- genetic variables such as `APOE4`
+- baseline diagnosis such as `DX_bl`
+- progression outcomes
+- MRI and biomarker variables
 
-4. `apply_dp.R`  
-   Applies Differential Privacy mechanisms to counts, crosstabs, histograms, and bounded means.
+# Purpose
 
-5. `evaluate_dp_privacy_utility.R`  
-   Evaluates privacy accounting and compares actual vs DP outputs.
+The purpose of this project is to build an end-to-end R pipeline that:
 
-6. `run_dp_analyses.R`  
-   Runs utility analyses and produces comparison outputs for selected descriptive and modeling results.
+1. reads an ADNI-style dataset
+2. prepares the data for DP modeling
+3. limits participant-level contribution
+4. clips and standardizes variables
+5. applies DP-style model estimation
+6. runs models across multiple epsilon values
+7. writes reproducible results to a local `results/` folder
+
+# Main Scientific Question
+
+The primary scientific question is:
+
+> Is nighttime behavior associated with faster cognitive decline over time?
+
+The main predictor of interest is:
+
+```r
+NPIK
 
 ## Project Structure
 
-```text
-dp_synthea/
+differential_privacy/
+├── r/
+│   └── run.R
+├── code/
+│   └── R/
+│       ├── dp_helpers.R
+│       ├── adni_dp_pipeline.R
+│       └── adni_config.json
 ├── data/
-│   ├── raw/
-│   ├── processed/
-│   └── output/
-├── scripts/
-│   ├── fetch_synthea.R
-│   ├── analyze_synthea.R
-│   ├── prepare_dp_queries.R
-│   ├── apply_dp.R
-│   ├── evaluate_dp_privacy_utility.R
-│   └── run_dp_analyses.R
-└── README.md
+│   └── adni_input.csv
+└── results/
