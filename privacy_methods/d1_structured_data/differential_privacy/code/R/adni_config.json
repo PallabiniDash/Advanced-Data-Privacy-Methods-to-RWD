@@ -1,0 +1,50 @@
+{
+  "privacy_unit": "RID",
+  "delta": 0.000001,
+  "epsilons": [1, 2, 4, 8],
+  "max_visits_per_participant": 6,
+
+  "longitudinal_models": [
+    {
+      "model_name": "ADNI_MMSE_NPIK_decline",
+      "outcome": "ADNI_MMSE",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": [
+        "ADNI_AGE",
+        "ADNI_PTGENDER",
+        "ADNI_PTEDUCAT",
+        "ADNI_APOE4",
+        "ADNI_DX_BL"
+      ],
+      "interaction": true
+    }
+  ],
+
+  "logistic_models": [],
+
+  "clip_bounds": {
+    "ADNI_MMSE": [0, 30],
+    "ADNI_MONTH": [0, 120],
+    "ADNI_AGE": [40, 100],
+    "ADNI_PTEDUCAT": [0, 25],
+    "ADNI_APOE4": [0, 2],
+    "NPIQ_NPIK": [0, 1],
+    "NPIQ_NPIKSEV": [0, 3],
+    "NPIQ_NPISCORE": [0, 36]
+  },
+
+  "categorical_vars": [
+    "ADNI_PTGENDER",
+    "ADNI_DX_BL"
+  ],
+
+  "standardize_vars": [
+    "ADNI_MMSE",
+    "ADNI_MONTH",
+    "ADNI_AGE",
+    "ADNI_PTEDUCAT",
+    "NPIQ_NPIKSEV",
+    "NPIQ_NPISCORE"
+  ]
+}

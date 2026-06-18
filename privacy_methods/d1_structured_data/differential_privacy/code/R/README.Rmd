@@ -1,6 +1,6 @@
 ---
 title: "Differential Privacy Pipeline for ADNI Longitudinal Analysis"
-author: "Your Name"
+author: "Pallabini Dash"
 date: "`r Sys.Date()`"
 output:
   html_document:
