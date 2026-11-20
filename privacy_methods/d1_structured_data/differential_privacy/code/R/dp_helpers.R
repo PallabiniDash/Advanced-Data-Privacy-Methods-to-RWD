@@ -404,7 +404,7 @@ rlaplace <- function(n, mu = 0, b = 1) {
 }
 
 
-#' Add Prototype DP Noise to Model Coefficients
+#' Add Prototype DP Noise to Model Coefficients (Deprecated)
 #'
 #' Adds Laplace noise to model coefficient estimates using a supplied epsilon and
 #' sensitivity value.
@@ -418,9 +418,11 @@ rlaplace <- function(n, mu = 0, b = 1) {
 #'   `epsilon`, `noise`, `dp_estimate`, and `dp_abs_change`.
 #'
 #' @details
-#' This is a prototype output-perturbation approach. For production use, replace
-#' it with a validated DP regression method such as DP-SGD, objective
-#' perturbation, or sufficient-statistic perturbation.
+#' DEPRECATED: the `1/sqrt(n)` sensitivity approximation this helper was used
+#' with is not a valid DP bound, so outputs produced through it do not deliver
+#' the claimed epsilon. Retained for reference only; do not use in new code.
+#' The pipeline now uses `ssp_gaussian_lm()` (sufficient-statistic perturbation
+#' with the analytic Gaussian mechanism).
 #'
 #' @export
 add_dp_noise_to_coefficients <- function(tidy_fit, epsilon, sensitivity = 1) {
@@ -525,7 +527,7 @@ drop_single_level_factors <- function(df, predictors) {
       }
     } else {
       n_unique <- length(unique(df[[v]][!is.na(df[[v]])]))
-      
+
       if (n_unique >= 2) {
         keep <- c(keep, v)
       } else {
@@ -533,6 +535,343 @@ drop_single_level_factors <- function(df, predictors) {
       }
     }
   }
-  
+
   keep
+}
+
+
+#' Analytic Gaussian Mechanism Calibration (Balle & Wang 2018)
+#'
+#' Returns the smallest noise standard deviation `sigma` such that the Gaussian
+#' mechanism with the given sensitivity is `(epsilon, delta)`-differentially
+#' private. This is the smallest `sigma` for which `r = sensitivity / sigma`
+#' satisfies
+#' `pnorm(r/2 - epsilon/r) + exp(epsilon) * pnorm(-r/2 - epsilon/r) <= delta`.
+#'
+#' Valid for all `epsilon > 0`. The classic rule
+#' `sensitivity * sqrt(2 * log(1.25 / delta)) / epsilon` is provable only for
+#' `epsilon <= 1`; this pipeline releases epsilon up to 8, where the classic
+#' rule demonstrably fails (at epsilon = 8, delta = 1e-6 it delivers roughly
+#' delta = 6e-6).
+#'
+#' Pure base R: bisection on log(sigma).
+#'
+#' @param epsilon Numeric scalar > 0. Privacy budget.
+#' @param delta Numeric scalar in (0, 1). Privacy failure probability.
+#' @param sensitivity Numeric scalar > 0. The mechanism's sensitivity; the
+#'   answer scales linearly with it.
+#'
+#' @return Numeric scalar sigma > 0 satisfying the analytic Gaussian condition.
+#'
+#' @export
+gaussian_sigma <- function(epsilon, delta, sensitivity = 1) {
+  if (length(epsilon) != 1 || is.na(epsilon) || epsilon <= 0) {
+    stop("`epsilon` must be a single positive number.")
+  }
+
+  if (length(delta) != 1 || is.na(delta) || delta <= 0 || delta >= 1) {
+    stop("`delta` must be a single number in (0, 1).")
+  }
+
+  if (length(sensitivity) != 1 || is.na(sensitivity) || sensitivity <= 0) {
+    stop("`sensitivity` must be a single positive number.")
+  }
+
+  phi <- stats::pnorm
+
+  # Privacy-loss condition: excess over delta, monotone decreasing in sigma
+  # for sigma >= sensitivity / sqrt(2 * epsilon).
+  excess <- function(sig) {
+    r <- sensitivity / sig
+    phi(r / 2 - epsilon / r) + exp(epsilon) * phi(-r / 2 - epsilon / r) - delta
+  }
+
+  # Bracket: the floor is where the condition can start to hold; the classic
+  # scale is the initial ceiling (expanded if still infeasible).
+  lo <- sensitivity / sqrt(2 * epsilon) * (1 + 1e-12)
+  hi <- sensitivity * sqrt(2 * log(1.25 / delta)) / epsilon
+  if (hi <= lo) {
+    hi <- 2 * lo
+  }
+
+  n_expand <- 0L
+  while (excess(hi) > 0 && n_expand < 200L) {
+    hi <- hi * 2
+    n_expand <- n_expand + 1L
+  }
+  if (excess(hi) > 0) {
+    stop("Failed to bracket a valid sigma for epsilon = ", epsilon,
+         ", delta = ", delta, ".")
+  }
+
+  n_shrink <- 0L
+  while (excess(lo) <= 0 && n_shrink < 400L) {
+    lo <- lo / 2
+    n_shrink <- n_shrink + 1L
+  }
+
+  # Bisection on log(sigma).
+  for (i in seq_len(200L)) {
+    mid <- sqrt(lo * hi)
+    if (excess(mid) > 0) {
+      lo <- mid
+    } else {
+      hi <- mid
+    }
+  }
+
+  # Return the upper bracket: the condition is guaranteed to hold there
+  # (the geometric mean can violate it by a tiny margin).
+  hi
+}
+
+
+#' Exact Entry Bound for One Model Variable
+#'
+#' Computes an exact upper bound `B` with `|value| <= B` for every row of a
+#' model variable, as required for participant-level sensitivity bounds.
+#'
+#' @param var Character scalar. Column name as it appears in the model
+#'   (possibly with a `_STD` suffix).
+#' @param data The FULL prepared data frame (post-clip, post-standardize),
+#'   NOT the visit-limited or complete-case subset: standardization constants
+#'   were computed on the full frame and must be reproduced exactly.
+#' @param clip_bounds Named list from the configuration file (uppercase names).
+#'
+#' @return Numeric scalar `B`.
+#'
+#' @details Rules, in order: (1) factor or character column -> 1 (0/1 dummies
+#'   under `contr.treatment`); (2) `_STD` suffix -> `max(|lo - m|, |hi - m|) / s`
+#'   where `m`, `s` are recomputed from the full frame (exact because the raw
+#'   column is clipped to `[lo, hi]` before standardizing; falls back to the
+#'   raw bound when `s <= 0`, matching `standardize_numeric_vars`' copy-through);
+#'   (3) raw numeric -> `max(|lo|, |hi|)`. Stops with a clear error for
+#'   variables lacking clip bounds: a silently unbounded variable would break
+#'   the privacy claim.
+#'
+#' @export
+variable_bound <- function(var, data, clip_bounds) {
+  if (!var %in% names(data)) {
+    stop("Variable not found in data: ", var)
+  }
+
+  if (is.factor(data[[var]]) || is.character(data[[var]])) {
+    return(1)
+  }
+
+  raw <- sub("_STD$", "", var)
+  bounds <- clip_bounds[[raw]]
+
+  if (is.null(bounds)) {
+    stop(
+      "No clip bound available for ", var, " (raw: ", raw, "). ",
+      "Cannot bound sensitivity for differential privacy. ",
+      "Add it to clip_bounds in the config."
+    )
+  }
+
+  b <- unlist(bounds, use.names = FALSE)
+  lo <- as.numeric(b[1])
+  hi <- as.numeric(b[2])
+
+  if (is.na(lo) || is.na(hi) || length(b) != 2) {
+    stop("Invalid clip bounds for ", raw, ": expected two numbers.")
+  }
+
+  if (grepl("_STD$", var)) {
+    x <- suppressWarnings(as.numeric(data[[raw]]))
+    s <- stats::sd(x, na.rm = TRUE)
+    m <- mean(x, na.rm = TRUE)
+
+    if (!is.na(s) && s > 0) {
+      return(max(abs(lo - m), abs(hi - m)) / s)
+    }
+  }
+
+  max(abs(lo), abs(hi))
+}
+
+
+#' Entry Bounds for All Design Matrix Columns
+#'
+#' Computes exact per-column entry bounds for a design matrix by mapping each
+#' design column to its formula term and multiplying the involved variables'
+#' bounds.
+#'
+#' @param formula The model formula actually fit.
+#' @param design Design matrix from `model.matrix(formula, data)`; only
+#'   `attr(design, "assign")` and `colnames` are used.
+#' @param data Full prepared data frame (passed through to
+#'   [variable_bound()]).
+#' @param clip_bounds Config clip bounds.
+#'
+#' @return Named numeric vector with one entry per column of `design`
+#'   (names = `colnames(design)`). Intercept term = 1; interaction term =
+#'   product of involved variable bounds; every design column expanded from a
+#'   term (e.g. factor dummies) inherits the term bound.
+#'
+#' @details Uses `attr(terms(formula), "factors")` and
+#'   `attr(design, "assign")` for the term-to-column mapping; column names are
+#'   never parsed.
+#'
+#' @export
+entry_bounds <- function(formula, design, data, clip_bounds) {
+  fct <- attr(stats::terms(formula), "factors")
+  assign_idx <- attr(design, "assign")
+
+  if (is.null(fct) || is.null(assign_idx)) {
+    stop("`formula`/`design` must come from stats::terms()/model.matrix().")
+  }
+
+  # Variables involved in each term (element 1 = intercept, involved in none).
+  term_vars <- c(
+    list(character(0)),
+    lapply(seq_len(ncol(fct)), function(j) {
+      rownames(fct)[fct[, j, drop = TRUE] != 0]
+    })
+  )
+
+  term_bound <- vapply(
+    term_vars,
+    function(vs) {
+      if (length(vs) == 0) {
+        1
+      } else {
+        prod(vapply(
+          vs,
+          variable_bound,
+          FUN.VALUE = numeric(1),
+          data = data,
+          clip_bounds = clip_bounds
+        ))
+      }
+    },
+    FUN.VALUE = numeric(1)
+  )
+
+  setNames(unname(term_bound[assign_idx + 1]), colnames(design))
+}
+
+
+#' Sufficient-Statistic Perturbation for the Linear Model
+#'
+#' Given a design matrix and outcome, adds analytic-Gaussian noise calibrated
+#' to participant-level (add/remove) sensitivity to the sufficient statistics
+#' (`X'X`, `X'y`, record and participant counts) and solves a ridge system.
+#' All returned quantities are `(epsilon, delta)`-DP or post-processing
+#' thereof.
+#'
+#' @param X Design matrix (n x p) from `model.matrix`; no NAs.
+#' @param y Numeric outcome vector of length n; no NAs; entries bounded by
+#'   `bound_y`.
+#' @param n_participants_true Integer. Distinct privacy units in `X`.
+#' @param k Integer. Contribution bound (`max_visits_per_participant` rows per
+#'   participant).
+#' @param bounds_x Named numeric vector from [entry_bounds()].
+#' @param bound_y Numeric scalar from [variable_bound()] on the outcome.
+#' @param epsilon,delta Numeric scalars. Privacy budget for this release.
+#' @param ridge_lambda `NULL` (default: `2 * c1 * max(diag(Delta_XtX))`) or a
+#'   user-supplied positive scalar.
+#'
+#' @return A list with elements: `dp_coef` (named numeric, length p, order =
+#'   `colnames(X)`), `dp_n_records`, `dp_n_participants` (noised, clamped at
+#'   0), `lambda_used`, `gamma` (unit analytic sigma at
+#'   `(epsilon/3, delta/3)`), `sigma_max_xtx_diag`, `min_eigenvalue` (of the
+#'   solved system), `p`.
+#'
+#' @details Budget split: equal thirds over the statistic groups
+#'   `{X'X, X'y, counts}`, each released at `(epsilon/3, delta/3)`
+#'   (sequential composition gives exactly `(epsilon, delta)`). Per-coordinate
+#'   noise scale is `Delta * gamma(epsilon/3, delta/3) * sqrt(m_group)` with
+#'   `m_XtX = p(p+1)/2` (symmetric noise drawn on the upper triangle and
+#'   mirrored), `m_Xty = p`, `m_counts = 2` (`n_records` sensitivity `k`,
+#'   `n_participants` sensitivity 1). The `sqrt(m)` factor is required: the
+#'   privacy losses of the `m` coordinates compose, and the multivariate
+#'   Gaussian analysis yields exactly this factor. The ridge solve uses a full
+#'   identity penalty with a deterministic conditioning-floor guard
+#'   (escalate lambda until the minimum eigenvalue reaches 1 percent of the
+#'   largest diagonal entry); the solve, guard, and count clamping are pure
+#'   post-processing of the noised statistics and cost no additional privacy.
+#'   RNG draw order is fixed (XtX upper triangle, then Xty, then the two
+#'   counts) so a fixed seed reproduces outputs exactly.
+#'
+#' @export
+ssp_gaussian_lm <- function(X, y, n_participants_true, k, bounds_x, bound_y,
+                            epsilon, delta, ridge_lambda = NULL) {
+  X <- as.matrix(X)
+  p <- ncol(X)
+  n <- nrow(X)
+
+  bounds_x <- unname(as.numeric(bounds_x))
+  bound_y <- as.numeric(bound_y)
+
+  m_xtx <- p * (p + 1) / 2
+  m_xty <- p
+  m_counts <- 2
+
+  # Analytic Gaussian calibration at the per-group budget (unit sensitivity).
+  gam <- gaussian_sigma(epsilon = epsilon / 3, delta = delta / 3)
+  c1 <- gam * sqrt(m_xtx)
+  c2 <- gam * sqrt(m_xty)
+  c3 <- gam * sqrt(m_counts)
+
+  delta_xtx <- k * outer(bounds_x, bounds_x)
+  delta_xty <- k * bounds_x * bound_y
+
+  # Noise the sufficient statistics. Fixed RNG draw order for reproducibility.
+  noise_mat <- matrix(0, nrow = p, ncol = p)
+  upper <- upper.tri(noise_mat, diag = TRUE)
+  noise_mat[upper] <- stats::rnorm(m_xtx, mean = 0, sd = c1 * delta_xtx[upper])
+  noise_mat <- noise_mat + t(noise_mat)
+
+  a_noisy <- crossprod(X) + noise_mat
+  b_noisy <- as.numeric(
+    crossprod(X, y) + stats::rnorm(p, mean = 0, sd = delta_xty * c2)
+  )
+
+  n_dp <- max(0, n + stats::rnorm(1, mean = 0, sd = k * c3))
+  n_participants_dp <- max(0, n_participants_true + stats::rnorm(1, mean = 0, sd = c3))
+
+  # Ridge solve with conditioning-floor guard: escalate lambda until the
+  # smallest eigenvalue reaches a fixed fraction of the largest diagonal.
+  lam <- if (!is.null(ridge_lambda)) {
+    as.numeric(ridge_lambda)
+  } else {
+    2 * c1 * max(diag(delta_xtx))
+  }
+
+  diag_scale <- max(diag(a_noisy))
+  min_ev <- min(
+    eigen(a_noisy + lam * diag(p), symmetric = TRUE, only.values = TRUE)$values
+  )
+
+  guard_iter <- 0L
+  while (min_ev < 0.01 * diag_scale && guard_iter < 50L) {
+    lam <- lam + (0.01 * diag_scale - min_ev) + 0.01 * diag_scale
+    min_ev <- min(
+      eigen(a_noisy + lam * diag(p), symmetric = TRUE, only.values = TRUE)$values
+    )
+    guard_iter <- guard_iter + 1L
+  }
+
+  dp_coef <- tryCatch(
+    solve(a_noisy + lam * diag(p), b_noisy),
+    error = function(e) {
+      warning("DP ridge solve failed: ", e$message)
+      rep(NA_real_, p)
+    }
+  )
+
+  names(dp_coef) <- colnames(X)
+
+  list(
+    dp_coef = dp_coef,
+    dp_n_records = n_dp,
+    dp_n_participants = n_participants_dp,
+    lambda_used = lam,
+    gamma = gam,
+    sigma_max_xtx_diag = c1 * max(diag(delta_xtx)),
+    min_eigenvalue = min_ev,
+    p = p
+  )
 }

@@ -73,16 +73,19 @@ prefer_standardized <- function(var, data) {
 }
 
 
-#' Fit a Prototype Differentially Private Longitudinal Model
+#' Fit a Differentially Private Longitudinal Model
 #'
 #' Fits a longitudinal linear regression model for ADNI-style repeated-measures
-#' data and applies prototype DP-style output perturbation to the fitted model
-#' coefficients.
+#' data and releases its coefficients via sufficient-statistic perturbation:
+#' the design crossproduct `X'X`, the outcome crossproduct `X'y`, and the
+#' record/participant counts are noised with the analytic Gaussian mechanism
+#' (participant-level, add/remove adjacency), and the coefficients are a ridge
+#' solve of the noised statistics (pure post-processing).
 #'
 #' The scientific model is preserved, while participant-level contribution is
 #' bounded before fitting. This function limits the maximum number of visits per
-#' participant, fits a linear model, and then adds calibrated Laplace noise to
-#' the model coefficients.
+#' participant, fits a linear model, and derives the DP release from the design
+#' matrix of the same formula.
 #'
 #' @param df A data frame containing the prepared ADNI-style analysis data.
 #' @param model_config A list describing the model. Expected fields include:
@@ -92,14 +95,17 @@ prefer_standardized <- function(var, data) {
 #'   `privacy_unit`, `max_visits_per_participant`, and `delta`.
 #' @param epsilon Numeric scalar. Privacy budget used for this model run.
 #'
-#' @return A tibble of model terms with original estimates, DP estimates,
-#'   perturbation noise, model metadata, and privacy parameters. Returns `NULL`
-#'   if required columns are missing or the model cannot be fit.
+#' @return A list with two tibbles: `dp` (DP-only release: term, `dp_estimate`,
+#'   mechanism metadata, noised counts, privacy parameters) and `utility`
+#'   (true-vs-DP comparison for evaluation only, marked NOT_FOR_RELEASE).
+#'   Returns `NULL` if required columns are missing or the model cannot be fit.
 #'
 #' @details
-#' This implementation uses prototype output perturbation. For production or
-#' publication use, replace this step with a validated DP regression method such
-#' as DP-SGD, objective perturbation, or sufficient-statistic perturbation.
+#' The non-private `lm()` fit is computed solely to populate the `utility`
+#' evaluation output; it never enters the DP release. Entry bounds for the
+#' sensitivity derivation come from the FULL prepared data frame (`df`), not
+#' the visit-limited model subset, because the standardization constants were
+#' computed on the full frame.
 #'
 #' @export
 run_dp_longitudinal_model <- function(df, model_config, config, epsilon) {
@@ -187,39 +193,87 @@ run_dp_longitudinal_model <- function(df, model_config, config, epsilon) {
   }
   
   tidy_fit <- broom::tidy(fit)
-  
-  # Prototype output perturbation.
-  # This sensitivity approximation is used for demonstration only.
-  sensitivity <- 1 / sqrt(nrow(df_model))
-  
-  dp_fit <- add_dp_noise_to_coefficients(
-    tidy_fit = tidy_fit,
-    epsilon = epsilon,
-    sensitivity = sensitivity
+
+  # Sufficient-statistic perturbation: noise the design crossproduct, the
+  # outcome crossproduct, and the counts with the analytic Gaussian mechanism,
+  # then solve a ridge system (pure post-processing of the noised statistics).
+  X <- stats::model.matrix(model_formula, data = df_model)
+  y <- as.numeric(df_model[[outcome_use]])
+
+  # Bounds must be derived from the FULL prepared frame: the standardization
+  # constants were computed there, before visit limiting.
+  bounds_x <- entry_bounds(
+    formula = model_formula,
+    design = X,
+    data = df,
+    clip_bounds = config$clip_bounds
   )
-  
-  dp_fit %>%
-    mutate(
-      model_name = model_name,
-      model_type = "DP longitudinal linear regression",
-      formula = paste(deparse(model_formula), collapse = " "),
-      n_records = nrow(df_model),
-      n_participants = dplyr::n_distinct(df_model[[config$privacy_unit]]),
-      privacy_unit = config$privacy_unit,
-      max_visits = config$max_visits_per_participant,
-      delta = config$delta
-    )
+  bound_y <- variable_bound(
+    var = outcome_use,
+    data = df,
+    clip_bounds = config$clip_bounds
+  )
+
+  ssp <- ssp_gaussian_lm(
+    X = X,
+    y = y,
+    n_participants_true = dplyr::n_distinct(df_model[[config$privacy_unit]]),
+    k = config$max_visits_per_participant,
+    bounds_x = bounds_x,
+    bound_y = bound_y,
+    epsilon = epsilon,
+    delta = config$delta
+  )
+
+  dp_tbl <- tibble::tibble(
+    term = names(ssp$dp_coef),
+    dp_estimate = as.numeric(ssp$dp_coef),
+    epsilon = epsilon,
+    model_name = model_name,
+    model_type = "DP longitudinal linear regression",
+    mechanism = "sufficient-statistic perturbation (analytic Gaussian)",
+    formula = paste(deparse(model_formula), collapse = " "),
+    n_records_dp = ssp$dp_n_records,
+    n_participants_dp = ssp$dp_n_participants,
+    privacy_unit = config$privacy_unit,
+    max_visits = config$max_visits_per_participant,
+    delta = config$delta,
+    ridge_lambda = ssp$lambda_used
+  )
+
+  utility_tbl <- tibble::tibble(
+    release_status = "NOT_FOR_RELEASE - contains non-private model estimates",
+    term = tidy_fit$term,
+    estimate = tidy_fit$estimate,
+    std.error = tidy_fit$std.error,
+    statistic = tidy_fit$statistic,
+    p.value = tidy_fit$p.value,
+    dp_estimate = as.numeric(ssp$dp_coef)[match(tidy_fit$term, names(ssp$dp_coef))],
+    abs_diff = abs(
+      as.numeric(ssp$dp_coef)[match(tidy_fit$term, names(ssp$dp_coef))] -
+        tidy_fit$estimate
+    ),
+    epsilon = epsilon,
+    model_name = model_name,
+    n_records_true = nrow(df_model),
+    n_participants_true = dplyr::n_distinct(df_model[[config$privacy_unit]])
+  )
+
+  list(dp = dp_tbl, utility = utility_tbl)
 }
 
 
-#' Fit a Prototype Differentially Private Logistic Regression Model
+#' Fit a Differentially Private Logistic Regression Model (Not Implemented)
 #'
-#' Fits a participant-level logistic regression model and applies prototype
-#' DP-style output perturbation to the model coefficients.
+#' This function intentionally stops. Validated DP logistic regression is not
+#' implemented in this pipeline: the sufficient-statistic Gaussian mechanism
+#' used for the longitudinal models supports linear models only. The earlier
+#' prototype (Laplace noise with a `1/sqrt(n)` sensitivity approximation) was
+#' removed because it did not deliver the claimed epsilon.
 #'
 #' This function is intended for ADNI-style progression outcomes, such as
-#' progression to MCI or dementia. Each participant contributes one record to the
-#' logistic model.
+#' progression to MCI or dementia. Each participant would contribute one record
+#' to the logistic model.
 #'
 #' @param df A data frame containing the prepared ADNI-style analysis data.
 #' @param model_config A list describing the model. Expected fields include:
@@ -228,117 +282,21 @@ run_dp_longitudinal_model <- function(df, model_config, config, epsilon) {
 #'   `privacy_unit` and `delta`.
 #' @param epsilon Numeric scalar. Privacy budget used for this model run.
 #'
-#' @return A tibble of model terms with original estimates, DP estimates,
-#'   DP odds ratios, perturbation noise, model metadata, and privacy parameters.
-#'   Returns `NULL` if required columns are missing or the model cannot be fit.
+#' @return This function never returns; it always calls [stop()].
 #'
 #' @details
-#' The current implementation adds Laplace noise to fitted coefficients as a
-#' prototype output-perturbation approach. For production DP logistic regression,
-#' replace this with a validated DP method such as DP-SGD, objective
-#' perturbation, or another formally audited DP optimizer.
+#' Defense-in-depth: stopping on entry guarantees no caller can apply an
+#' invalid DP mechanism, even if the pipeline-level gate in
+#' `run_adni_dp_pipeline()` is bypassed.
 #'
 #' @export
 run_dp_logistic_model <- function(df, model_config, config, epsilon) {
-  outcome <- model_config$outcome
-  predictor <- model_config$main_predictor
-  covariates <- model_config$covariates
-  model_name <- model_config$model_name
-  
-  required_cols <- unique(c(
-    config$privacy_unit,
-    outcome,
-    predictor,
-    covariates
-  ))
-  
-  if (!check_required_columns(df, required_cols, model_name)) {
-    return(NULL)
-  }
-  
-  df_model <- df %>%
-    group_by(.data[[config$privacy_unit]]) %>%
-    slice_head(n = 1) %>%
-    ungroup()
-  
-  predictor_use <- prefer_standardized(predictor, df_model)
-  
-  covariates_use <- unname(vapply(
-    covariates,
-    prefer_standardized,
-    FUN.VALUE = character(1),
-    data = df_model
-  ))
-  
-  all_vars <- unique(c(
-    config$privacy_unit,
-    outcome,
-    predictor_use,
-    covariates_use
-  ))
-  
-  df_model <- safe_model_data(df_model, all_vars)
-  
-  if (nrow(df_model) < 20) {
-    warning("Skipping ", model_name, ": too few complete participants.")
-    return(NULL)
-  }
-  
-  if (length(unique(df_model[[outcome]])) < 2) {
-    warning("Skipping ", model_name, ": outcome has only one class.")
-    return(NULL)
-  }
-  
-  predictors <- drop_single_level_factors(
-    df = df_model,
-    predictors = c(predictor_use, covariates_use)
+  stop(
+    "Validated DP logistic regression is not implemented. ",
+    "The sufficient-statistic Gaussian mechanism in this pipeline supports ",
+    "linear models only. Remove logistic models from the config or implement ",
+    "a validated DP logistic method."
   )
-  
-  if (length(predictors) == 0) {
-    warning("Skipping ", model_name, ": no usable predictors.")
-    return(NULL)
-  }
-  
-  model_formula <- as.formula(
-    paste(outcome, "~", paste(predictors, collapse = " + "))
-  )
-  
-  fit <- tryCatch(
-    glm(model_formula, data = df_model, family = binomial()),
-    error = function(e) {
-      warning("Model failed: ", model_name, " | ", e$message)
-      NULL
-    }
-  )
-  
-  if (is.null(fit)) {
-    return(NULL)
-  }
-  
-  tidy_fit <- broom::tidy(fit)
-  
-  # Prototype output perturbation.
-  # This sensitivity approximation is used for demonstration only.
-  sensitivity <- 1 / sqrt(nrow(df_model))
-  
-  dp_fit <- add_dp_noise_to_coefficients(
-    tidy_fit = tidy_fit,
-    epsilon = epsilon,
-    sensitivity = sensitivity
-  )
-  
-  dp_fit %>%
-    mutate(
-      dp_odds_ratio = exp(dp_estimate),
-      model_name = model_name,
-      model_type = "DP logistic regression",
-      formula = paste(deparse(model_formula), collapse = " "),
-      n_records = nrow(df_model),
-      n_participants = dplyr::n_distinct(df_model[[config$privacy_unit]]),
-      privacy_unit = config$privacy_unit,
-      max_visits = 1,
-      delta = config$delta
-    )
 }
 
 
@@ -361,13 +319,16 @@ run_dp_logistic_model <- function(df, model_config, config, epsilon) {
 #' The pipeline performs the following steps:
 #'
 #' \enumerate{
+#'   \item Loads and normalizes the DP configuration; rejects configs with
+#'     logistic models (validated DP logistic regression is not implemented).
 #'   \item Reads and standardizes the input data.
-#'   \item Loads and normalizes the DP configuration.
 #'   \item Applies clipping to configured continuous variables.
 #'   \item Converts configured categorical variables to factors.
 #'   \item Creates standardized versions of configured numeric variables.
-#'   \item Runs DP-style longitudinal and logistic models for each epsilon value.
-#'   \item Writes model results, summary results, and a privacy report.
+#'   \item Runs DP longitudinal models (sufficient-statistic perturbation) for
+#'     each epsilon value.
+#'   \item Writes DP model results, a DP summary, a utility evaluation file
+#'     (non-private, marked NOT_FOR_RELEASE), and a privacy report.
 #' }
 #'
 #' This implementation is intended as a research prototype and demonstration of
@@ -375,11 +336,22 @@ run_dp_logistic_model <- function(df, model_config, config, epsilon) {
 #'
 #' @export
 run_adni_dp_pipeline <- function(input_path, config_path, output_dir) {
-  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-  
   config <- jsonlite::read_json(config_path, simplifyVector = TRUE)
   config <- normalize_config_names(config)
-  
+
+  logistic_models <- as_model_list(config$logistic_models)
+
+  if (length(logistic_models) > 0) {
+    stop(
+      "Configured logistic models (n = ", length(logistic_models), ") found, but ",
+      "validated DP logistic regression is not implemented in this pipeline. ",
+      "Remove 'logistic_models' from the config to proceed. ",
+      "No outputs were written."
+    )
+  }
+
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
   df <- readr::read_csv(input_path, show_col_types = FALSE)
   df <- standardize_names(df)
   
@@ -397,13 +369,13 @@ run_adni_dp_pipeline <- function(input_path, config_path, output_dir) {
   )
   
   longitudinal_models <- as_model_list(config$longitudinal_models)
-  logistic_models <- as_model_list(config$logistic_models)
-  
+
   all_results <- list()
-  
+  all_utility <- list()
+
   for (eps in config$epsilons) {
     message("Running epsilon = ", eps)
-    
+
     long_results <- lapply(longitudinal_models, function(model_config) {
       run_dp_longitudinal_model(
         df = df,
@@ -412,39 +384,44 @@ run_adni_dp_pipeline <- function(input_path, config_path, output_dir) {
         epsilon = eps
       )
     })
-    
-    logistic_results <- lapply(logistic_models, function(model_config) {
-      run_dp_logistic_model(
-        df = df,
-        model_config = model_config,
-        config = config,
-        epsilon = eps
-      )
-    })
-    
+
+    # Drop skipped models (NULL) before extracting the dp/utility tibbles.
+    ok_results <- Filter(Negate(is.null), long_results)
+
     all_results[[paste0("epsilon_", eps)]] <- dplyr::bind_rows(
-      long_results,
-      logistic_results
+      lapply(ok_results, `[[`, "dp")
+    )
+    all_utility[[paste0("epsilon_", eps)]] <- dplyr::bind_rows(
+      lapply(ok_results, `[[`, "utility")
     )
   }
-  
+
   results <- dplyr::bind_rows(all_results)
-  
+  utility <- dplyr::bind_rows(all_utility)
+
   if (nrow(results) > 0) {
     readr::write_csv(
       results,
       file.path(output_dir, "dp_model_results.csv")
     )
-    
+
+    readr::write_csv(
+      utility,
+      file.path(output_dir, "utility_metrics.csv")
+    )
+
     summary_results <- results %>%
       group_by(model_name, model_type, epsilon) %>%
       summarise(
         n_terms = n(),
-        mean_abs_dp_change = mean(dp_abs_change, na.rm = TRUE),
-        max_abs_dp_change = max(dp_abs_change, na.rm = TRUE),
+        mean_abs_dp_estimate = mean(abs(dp_estimate), na.rm = TRUE),
+        max_abs_dp_estimate = max(abs(dp_estimate), na.rm = TRUE),
+        dp_n_records = dplyr::first(n_records_dp),
+        dp_n_participants = dplyr::first(n_participants_dp),
+        ridge_lambda = dplyr::first(ridge_lambda),
         .groups = "drop"
       )
-    
+
     readr::write_csv(
       summary_results,
       file.path(output_dir, "dp_model_summary.csv")
@@ -452,15 +429,29 @@ run_adni_dp_pipeline <- function(input_path, config_path, output_dir) {
   } else {
     warning("No models produced results.")
   }
-  
+
   privacy_report <- tibble::tibble(
     privacy_unit = config$privacy_unit,
     delta = config$delta,
     epsilons = paste(config$epsilons, collapse = ", "),
     max_visits_per_participant = config$max_visits_per_participant,
     note = paste(
-      "Prototype DP output perturbation.",
-      "Replace with validated DP regression for production use."
+      "Sufficient-statistic perturbation for linear regression: participant-level",
+      "add/remove DP (one privacy unit contributes at most max_visits_per_participant rows).",
+      "Per model and epsilon, the design crossproduct XtX, the outcome crossproduct Xty,",
+      "and the counts (n_records, n_participants) are each released via the analytic",
+      "Gaussian mechanism (Balle & Wang 2018) at budget (epsilon/3, delta/3) per statistic",
+      "group (sequential composition); coefficients are a ridge solve of the noised",
+      "statistics (pure post-processing). Entry bounds derive from config clip bounds",
+      "(exact for *_STD columns via max(|lo-m|,|hi-m|)/s).",
+      "Releasable files: dp_model_results.csv, dp_model_summary.csv, privacy_report.csv.",
+      "NOT for release: utility_metrics.csv (true model estimates) and",
+      "adni_prepared_dp_input.csv (full prepared microdata incl. RID).",
+      "Limitations: standardization constants (mean/SD) and the data-derived design",
+      "schema (factor levels) are treated as public and are not noised; the epsilon",
+      "releases ship together without cross-epsilon composition accounting;",
+      "ridge_lambda encodes data-derived constants; validated DP logistic regression",
+      "is not implemented (configs with logistic models are rejected)."
     )
   )
   
