@@ -33,6 +33,42 @@ standardize_names <- function(df) {
 }
 
 
+#' Normalize a Config Section of Specification Lists
+#'
+#' Converts a config section (derived variables, progression outcomes) into a
+#' consistent list of spec lists, mirroring how model lists are normalized.
+#' Handles the shapes jsonlite can produce: a list of named lists, a single
+#' named list, or a data frame of rows.
+#'
+#' @param specs A config section (possibly `NULL`).
+#' @param key Character scalar. Field identifying a spec (e.g. `"name"`).
+#'
+#' @return A list of spec lists.
+#'
+#' @keywords internal
+as_spec_list <- function(specs, key = "name") {
+  if (is.null(specs)) {
+    return(list())
+  }
+
+  if (is.data.frame(specs)) {
+    return(lapply(seq_len(nrow(specs)), function(i) {
+      as.list(specs[i, , drop = FALSE])
+    }))
+  }
+
+  if (is.list(specs) && !is.null(names(specs)) && key %in% names(specs)) {
+    return(list(specs))
+  }
+
+  if (is.list(specs)) {
+    return(specs)
+  }
+
+  list()
+}
+
+
 #' Normalize Configuration Variable Names
 #'
 #' Converts variable names inside the JSON configuration object to uppercase so
@@ -52,6 +88,45 @@ normalize_config_names <- function(config) {
     config$privacy_unit <- toupper(config$privacy_unit)
   }
   
+  # Normalize interaction specs: each spec is a pair of variable names. Accepts
+  # the shapes jsonlite can produce: a list of pairs, a matrix/data frame whose
+  # rows are pairs, a data-frame CELL wrapping a matrix of pairs, or a bare
+  # length-2 vector for a single pair.
+  normalize_interactions <- function(x) {
+    if (is.null(x)) {
+      return(NULL)
+    }
+
+    if (is.data.frame(x) || is.matrix(x)) {
+      x <- lapply(seq_len(nrow(x)), function(i) {
+        as.character(unlist(x[i, , drop = TRUE]))
+      })
+    }
+
+    if (is.character(x) && length(x) == 2) {
+      x <- list(x)
+    }
+
+    pairs <- unlist(
+      lapply(x, function(el) {
+        if (is.matrix(el) || is.data.frame(el)) {
+          lapply(seq_len(nrow(el)), function(i) {
+            toupper(as.character(unlist(el[i, , drop = TRUE])))
+          })
+        } else if (is.list(el)) {
+          lapply(el, function(p) toupper(as.character(unlist(p))))
+        } else {
+          list(toupper(as.character(unlist(el))))
+        }
+      }),
+      recursive = FALSE
+    )
+
+    # Data-frame columns hold NA for models without interactions: drop those
+    # and any malformed pairs.
+    Filter(function(pair) length(pair) >= 2 && !any(is.na(pair[1:2])), pairs)
+  }
+
   normalize_model_df <- function(models, model_type = c("longitudinal", "logistic")) {
     model_type <- match.arg(model_type)
     
@@ -90,16 +165,40 @@ normalize_config_names <- function(config) {
         m$time <- toupper(as.character(m$time))
       }
       
-      if (!is.null(m$main_predictor)) {
+      # Data-frame rows carry NA for fields a model does not use: normalize to
+      # NULL so downstream code never sees an NA variable name.
+      if (!is.null(m$main_predictor) && !is.na(m$main_predictor)) {
         m$main_predictor <- toupper(as.character(m$main_predictor))
+      } else {
+        m$main_predictor <- NULL
       }
       
       if (!is.null(m$covariates)) {
-        m$covariates <- toupper(as.character(unlist(m$covariates)))
+        v <- toupper(as.character(unlist(m$covariates)))
+        m$covariates <- v[!is.na(v) & nzchar(v)]
       }
       
-      if (!is.null(m$interaction)) {
-        m$interaction <- as.logical(m$interaction)
+      if (!is.null(m$main_predictors)) {
+        v <- toupper(as.character(unlist(m$main_predictors)))
+        m$main_predictors <- v[!is.na(v) & nzchar(v)]
+      }
+
+      m$interactions <- normalize_interactions(m$interactions)
+
+      # Backward compatibility: the retired `interaction: true` boolean is
+      # equivalent to a single time x main_predictor pair.
+      if (isTRUE(m$interaction) && is.null(m$interactions) &&
+          !is.null(m$time) && !is.null(m$main_predictor)) {
+        m$interactions <- list(c(m$time, m$main_predictor))
+      }
+      m$interaction <- NULL
+
+      if (!is.null(m$ridge_lambda)) {
+        m$ridge_lambda <- as.numeric(m$ridge_lambda)
+      }
+
+      if (!is.null(m$n_floor)) {
+        m$n_floor <- as.numeric(m$n_floor)
       }
       
       m
@@ -117,7 +216,77 @@ normalize_config_names <- function(config) {
     config$logistic_models,
     model_type = "logistic"
   )
-  
+
+  # Variable NAMES inside derived-var specs are uppercased; the `type` keyword
+  # is lowercased. Source columns may be missing from some inputs, so no
+  # existence checks happen here (apply_derived_vars stops on missing).
+  if (!is.null(config$derived_vars)) {
+    config$derived_vars <- as_spec_list(config$derived_vars, key = "name")
+
+    config$derived_vars <- lapply(config$derived_vars, function(spec) {
+      if (!is.list(spec)) {
+        return(spec)
+      }
+
+      for (f in c("name", "numerator", "denominator", "flag", "severity")) {
+        if (!is.null(spec[[f]])) {
+          spec[[f]] <- toupper(as.character(spec[[f]]))
+        }
+      }
+
+      if (!is.null(spec$items)) {
+        spec$items <- toupper(as.character(unlist(spec$items)))
+      }
+
+      if (!is.null(spec$type)) {
+        spec$type <- tolower(as.character(spec$type))
+      }
+
+      spec
+    })
+  }
+
+  if (!is.null(config$progression_outcomes)) {
+    config$progression_outcomes <- as_spec_list(
+      config$progression_outcomes,
+      key = "name"
+    )
+
+    config$progression_outcomes <- lapply(config$progression_outcomes, function(spec) {
+      if (!is.list(spec)) {
+        return(spec)
+      }
+
+      if (!is.null(spec$name)) {
+        spec$name <- toupper(as.character(spec$name))
+      }
+
+      for (f in c("baseline_col", "visit_col", "order_col")) {
+        if (!is.null(spec[[f]])) {
+          spec[[f]] <- toupper(as.character(spec[[f]]))
+        }
+      }
+
+      # baseline_dx_bl / event_dx hold VALUES (e.g. "Dementia"), never variable
+      # names: the ADNI coding is mixed case, so they must not be uppercased.
+      spec
+    })
+  }
+
+  if (!is.null(config$logistic_defaults)) {
+    if (!is.null(config$logistic_defaults$ridge_lambda)) {
+      config$logistic_defaults$ridge_lambda <- as.numeric(
+        config$logistic_defaults$ridge_lambda
+      )
+    }
+
+    if (!is.null(config$logistic_defaults$n_floor)) {
+      config$logistic_defaults$n_floor <- as.numeric(
+        config$logistic_defaults$n_floor
+      )
+    }
+  }
+
   if (!is.null(config$clip_bounds)) {
     names(config$clip_bounds) <- toupper(names(config$clip_bounds))
   }
@@ -375,6 +544,231 @@ prepare_categorical_vars <- function(df, vars) {
 }
 
 
+#' Apply Derived-Variable Specifications
+#'
+#' Creates new variables in trusted (non-private) pre-processing, BEFORE
+#' clipping and standardization, so downstream DP models can treat them like
+#' any other bounded variable.
+#'
+#' Supported spec types:
+#' \itemize{
+#'   \item `ratio`: `numerator / denominator` (NA when either input is NA or
+#'     the denominator is <= 0), e.g. MRI region / intracranial volume.
+#'   \item `severity_fill`: severity when the sanitized symptom flag is 1, 0
+#'     otherwise, e.g. NPIKSEV filled at visits without the symptom where the
+#'     severity is structurally missing.
+#'   \item `cluster_sum`: sum of sanitized (0/1) binary symptom items; NA when
+#'     any item is missing (ADNI codes missing binary items as -1).
+#' }
+#'
+#' @param df A data frame with uppercase column names.
+#' @param derived_config List of spec lists from the config `derived_vars`
+#'   section (possibly `NULL`).
+#'
+#' @return The data frame with derived columns appended.
+#'
+#' @details
+#' Source items are sanitized as `-1 -> NA` and clipped to [0, 1] before
+#' flagging or summing. Missing source columns are a hard error: a silently
+#' missing derived variable would produce confusing downstream model skips.
+#'
+#' @export
+apply_derived_vars <- function(df, derived_config) {
+  if (!is.data.frame(df)) {
+    stop("`df` must be a data frame.")
+  }
+
+  if (is.null(derived_config) || length(derived_config) == 0) {
+    return(df)
+  }
+
+  for (spec in derived_config) {
+    if (!is.list(spec) || is.null(spec$name) || is.null(spec$type)) {
+      stop("Malformed derived variable spec: ", toString(spec))
+    }
+
+    type <- tolower(as.character(spec$type))
+    name <- toupper(as.character(spec$name))
+
+    if (name %in% names(df)) {
+      stop("Derived variable already exists in data: ", name)
+    }
+
+    if (type == "ratio") {
+      num <- required_derived_col(df, spec$numerator, name)
+      den <- required_derived_col(df, spec$denominator, name)
+
+      x_num <- suppressWarnings(as.numeric(df[[num]]))
+      x_den <- suppressWarnings(as.numeric(df[[den]]))
+
+      df[[name]] <- ifelse(
+        is.na(x_num) | is.na(x_den) | x_den <= 0,
+        NA_real_,
+        x_num / x_den
+      )
+    } else if (type == "severity_fill") {
+      flag <- required_derived_col(df, spec$flag, name)
+      severity <- required_derived_col(df, spec$severity, name)
+
+      x_flag <- sanitize_binary_item(df[[flag]])
+      x_sev <- suppressWarnings(as.numeric(df[[severity]]))
+
+      # NA when the flag itself is missing; 0 when the symptom is absent
+      # (the severity column is structurally NA there).
+      df[[name]] <- ifelse(x_flag == 1, x_sev, 0)
+    } else if (type == "cluster_sum") {
+      items <- toupper(as.character(unlist(spec$items)))
+
+      item_cols <- lapply(items, function(it) {
+        sanitize_binary_item(df[[required_derived_col(df, it, name)]])
+      })
+
+      # rowSums with na.rm = FALSE: any missing item -> missing cluster.
+      df[[name]] <- rowSums(do.call(cbind, item_cols))
+    } else {
+      stop("Unknown derived variable type '", type, "' for ", name)
+    }
+  }
+
+  df
+}
+
+required_derived_col <- function(df, col, name) {
+  col <- toupper(as.character(col))
+
+  if (!col %in% names(df)) {
+    stop("Derived variable ", name, " requires missing source column: ", col)
+  }
+
+  col
+}
+
+# ADNI binary symptom items: -1 codes missing; values outside [0, 1] are
+# clipped onto the {0, 1} presence coding.
+sanitize_binary_item <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  x[x == -1] <- NA
+  pmin(pmax(x, 0), 1)
+}
+
+
+#' Derive Per-Participant Progression Outcomes
+#'
+#' Builds one-row-per-participant analysis frames for DP logistic regression
+#' from visit-level diagnosis data. Runs in trusted pre-processing AFTER
+#' clipping/standardization, so first-visit rows carry the `*_STD` columns.
+#'
+#' For each configured progression outcome:
+#' \itemize{
+#'   \item Stratum: participants whose baseline diagnosis (`baseline_col`,
+#'     default `ADNI_DX_BL`) is in `baseline_dx_bl` (case-insensitive).
+#'   \item Event: any visit (including the first) with diagnosis
+#'     (`visit_col`, default `ADNI_DX`) in `event_dx`. Every visit-level row is
+#'     post-baseline by construction, so first-visit events count.
+#'   \item Exclusion: participants with no non-missing visit diagnosis at all.
+#'   \item Frame: the first visit row (ordered by `order_col`, default
+#'     `ADNI_MONTH`) per included participant, plus the 0/1 outcome column.
+#' }
+#'
+#' @param df The prepared data frame (post-clip, post-standardize).
+#' @param config Normalized config with `progression_outcomes` and
+#'   `privacy_unit`.
+#'
+#' @return Named list of one-row-per-participant data frames (name = outcome
+#'   name). Empty list when no progression outcomes are configured.
+#'
+#' @details
+#' Single-visit participants are kept with event = 0; their counts are reported
+#' via `message()` (never released). Stratum-specific logistic models must omit
+#' the baseline diagnosis from their covariates: within a stratum it is
+#' constant or collinear with the stratum definition.
+#'
+#' @export
+derive_progression_outcomes <- function(df, config) {
+  specs <- as_spec_list(config$progression_outcomes, key = "name")
+
+  if (length(specs) == 0) {
+    return(list())
+  }
+
+  id_col <- config$privacy_unit
+
+  out <- list()
+
+  for (spec in specs) {
+    if (!is.list(spec) || is.null(spec$name)) {
+      stop("Malformed progression outcome spec: ", toString(spec))
+    }
+
+    name <- toupper(as.character(spec$name))
+    baseline_col <- if (!is.null(spec$baseline_col)) spec$baseline_col else "ADNI_DX_BL"
+    visit_col <- if (!is.null(spec$visit_col)) spec$visit_col else "ADNI_DX"
+    order_col <- if (!is.null(spec$order_col)) spec$order_col else "ADNI_MONTH"
+    baseline_dx_bl <- as.character(unlist(spec$baseline_dx_bl))
+    event_dx <- as.character(unlist(spec$event_dx))
+
+    required_cols <- c(id_col, baseline_col, visit_col, order_col)
+    missing_cols <- setdiff(required_cols, names(df))
+
+    if (length(missing_cols) > 0) {
+      stop(
+        "Progression outcome ", name, " requires missing columns: ",
+        paste(missing_cols, collapse = ", ")
+      )
+    }
+
+    per_rid <- df %>%
+      dplyr::arrange(.data[[id_col]], .data[[order_col]]) %>%
+      dplyr::group_by(.data[[id_col]]) %>%
+      dplyr::summarise(
+        baseline_dx = dplyr::first(as.character(.data[[baseline_col]])),
+        has_any_dx = any(!is.na(.data[[visit_col]])),
+        event = any(
+          toupper(as.character(.data[[visit_col]])) %in% toupper(event_dx),
+          na.rm = TRUE
+        ),
+        n_visits = dplyr::n(),
+        .groups = "drop"
+      ) %>%
+      dplyr::mutate(
+        in_stratum = toupper(baseline_dx) %in% toupper(baseline_dx_bl)
+      )
+
+    excluded_no_dx <- per_rid %>%
+      dplyr::filter(.data$in_stratum, !.data$has_any_dx) %>%
+      nrow()
+
+    included <- per_rid %>%
+      dplyr::filter(.data$in_stratum, .data$has_any_dx)
+
+    n_events <- sum(included$event)
+    n_single_visit <- sum(included$n_visits == 1)
+
+    message(
+      "Progression outcome ", name, ": ", nrow(included),
+      " participants included, ", n_events, " events (",
+      round(100 * n_events / max(nrow(included), 1)), "%), ",
+      excluded_no_dx, " excluded (no visit diagnosis), ",
+      n_single_visit, " single-visit (event = 0 by construction)."
+    )
+
+    event_map <- included %>%
+      dplyr::select(dplyr::all_of(id_col), .dp_event_flag = "event")
+
+    out[[name]] <- df %>%
+      dplyr::arrange(.data[[id_col]], .data[[order_col]]) %>%
+      dplyr::group_by(.data[[id_col]]) %>%
+      dplyr::slice_head(n = 1) %>%
+      dplyr::ungroup() %>%
+      dplyr::inner_join(event_map, by = id_col) %>%
+      dplyr::mutate("{name}" := as.integer(.data$.dp_event_flag)) %>%
+      dplyr::select(-".dp_event_flag")
+  }
+
+  out
+}
+
+
 #' Generate Random Laplace Noise
 #'
 #' Generates random noise from a Laplace distribution using inverse transform
@@ -626,6 +1020,156 @@ gaussian_sigma <- function(epsilon, delta, sensitivity = 1) {
 }
 
 
+#' Ridge-Regularized Logistic ERM Solver
+#'
+#' Computes the minimizer of the strongly convex objective
+#' `J(beta) = (1/n) * sum_i ell_i(beta) + (lambda/2) * ||beta||^2`
+#' (logistic log-loss `ell_i`) via ridge-penalized IRLS (Newton iterations on
+#' the full system). Deterministic - no random numbers - as required for
+#' output perturbation, which needs the exact minimizer.
+#'
+#' @param X Design matrix (n x p) from `model.matrix`; no NAs. All columns are
+#'   penalized, including the intercept, matching the sensitivity derivation.
+#' @param y Numeric 0/1 outcome vector of length n.
+#' @param lambda Numeric scalar > 0. Ridge penalty (public, chosen a priori).
+#' @param max_iter Integer. Iteration cap.
+#' @param tol Numeric scalar. Convergence tolerance on the max absolute step.
+#'
+#' @return Numeric vector of length p (names = `colnames(X)`): the penalized
+#'   minimizer.
+#'
+#' @details
+#' Linear-predictor overflow is guarded by clipping to +/-30; the IRLS weights
+#' are floored at 1e-10.
+#'
+#' @export
+ridge_logistic_erm <- function(X, y, lambda, max_iter = 200L, tol = 1e-12) {
+  X <- as.matrix(X)
+  p <- ncol(X)
+  n <- nrow(X)
+
+  y <- as.numeric(y)
+  lambda <- as.numeric(lambda)
+
+  if (is.na(lambda) || lambda <= 0) {
+    stop("`lambda` must be positive.")
+  }
+
+  beta <- rep(0, p)
+  names(beta) <- colnames(X)
+
+  pen <- n * lambda * diag(p)
+
+  step <- rep(Inf, p)
+
+  for (iter in seq_len(max_iter)) {
+    linpred <- pmin(pmax(as.vector(X %*% beta), -30), 30)
+    prob <- as.vector(stats::plogis(linpred))
+    weights <- pmax(prob * (1 - prob), 1e-10)
+
+    hessian <- crossprod(X, X * weights) + pen
+    gradient <- as.vector(crossprod(X, y - prob)) - n * lambda * beta
+
+    step <- as.vector(tryCatch(
+      solve(hessian, gradient),
+      error = function(e) {
+        stop("Ridge logistic IRLS failed: ", e$message)
+      }
+    ))
+
+    beta <- beta + step
+
+    if (max(abs(step)) < tol) {
+      break
+    }
+  }
+
+  if (max(abs(step)) >= tol) {
+    warning(
+      "Ridge logistic IRLS did not converge in ", max_iter, " iterations ",
+      "(max |step| = ", signif(max(abs(step)), 3), ")."
+    )
+  }
+
+  beta
+}
+
+
+#' DP Logistic Regression via Output Perturbation
+#'
+#' Releases logistic regression coefficients under participant-level
+#' add/remove differential privacy using output perturbation on a strongly
+#' convex regularized objective (Chaudhuri, Monteleoni & Sarwate 2011).
+#'
+#' Mechanism:
+#' \enumerate{
+#'   \item Fit `beta_hat = argmin (1/n) sum_i ell_i(beta) + (lambda/2)||beta||^2`
+#'     internally (never released) via [ridge_logistic_erm()].
+#'   \item Per-example gradients are bounded by `G = max ||x_i||_2 <=
+#'     sqrt(sum_j B_j^2)` where `B_j` are the design entry bounds, so the
+#'     minimizer's L2 sensitivity is `Delta = 2G / (lambda * n_pub)`. `n_pub`
+#'     is a PUBLIC floor with `n_pub <= n - 1`, which keeps Delta conservative
+#'     for every neighbor pair and keeps sigma a pure function of public
+#'     constants (no DP count is consumed for calibration).
+#'   \item Release `beta_dp = beta_hat + N(0, sigma^2 I_p)` with
+#'     `sigma = gaussian_sigma(epsilon, delta, Delta)`.
+#' }
+#'
+#' This is ONE vector query with L2 sensitivity Delta released with isotropic
+#' Gaussian noise: no `sqrt(p)` factor applies. Contrast the group release
+#' inside [ssp_gaussian_lm()], where per-coordinate sensitivities are
+#' heterogeneous and the `sqrt(m)` factor is required.
+#'
+#' @param X Design matrix (n x p) from `model.matrix`; no NAs.
+#' @param y Numeric 0/1 outcome vector.
+#' @param lambda Numeric scalar > 0. Public ridge penalty.
+#' @param n_pub Numeric scalar. Public participant-count floor used in the
+#'   sensitivity denominator; must satisfy `n_pub <= n - 1` (checked by the
+#'   caller).
+#' @param bounds_x Named numeric vector from [entry_bounds()].
+#' @param epsilon,delta Numeric scalars. Privacy budget for this release.
+#'
+#' @return List: `dp_coef` (named), `beta_hat` (named, internal-only),
+#'   `sigma` (per-coefficient noise SD, identical across coordinates),
+#'   `sensitivity`, `G`, `p`, `n_pub`.
+#'
+#' @details
+#' The released coefficients estimate the PENALIZED minimizer: the
+#' `(lambda/2)||beta||^2` term shrinks them toward zero. This bias is a
+#' documented trade-off of output perturbation and is not covered by the
+#' mechanism-noise CI. RNG draw order: a single `rnorm(p, 0, sigma)` call.
+#'
+#' @export
+dp_logistic_output_perturbation <- function(X, y, lambda, n_pub, bounds_x,
+                                            epsilon, delta) {
+  X <- as.matrix(X)
+  p <- ncol(X)
+
+  G <- sqrt(sum(as.numeric(bounds_x)^2))
+  sensitivity <- 2 * G / (as.numeric(lambda) * as.numeric(n_pub))
+
+  sigma <- gaussian_sigma(
+    epsilon = epsilon,
+    delta = delta,
+    sensitivity = sensitivity
+  )
+
+  beta_hat <- ridge_logistic_erm(X = X, y = y, lambda = lambda)
+
+  dp_coef <- beta_hat + stats::rnorm(p, mean = 0, sd = sigma)
+
+  list(
+    dp_coef = dp_coef,
+    beta_hat = beta_hat,
+    sigma = sigma,
+    sensitivity = sensitivity,
+    G = G,
+    p = p,
+    n_pub = n_pub
+  )
+}
+
+
 #' Exact Entry Bound for One Model Variable
 #'
 #' Computes an exact upper bound `B` with `|value| <= B` for every row of a
@@ -753,6 +1297,45 @@ entry_bounds <- function(formula, design, data, clip_bounds) {
 }
 
 
+#' Mechanism-Noise Covariance for the SSP Linear Release
+#'
+#' First-order propagation of the injected Gaussian noise on `X'X` and `X'y`
+#' through the ridge solve `beta_dp = M^-1 b_noisy` with
+#' `M = A_noisy + lambda * I`:
+#'
+#' `Var(beta_dp) ~= M^-1 [ diag(sigma_b^2) + Var(N_A v) ] M^-T`
+#'
+#' with a feasible plug-in `v` (usually `dp_coef`). Because the symmetric
+#' `X'X` noise draws one value per unordered pair, `Var(N_A v)` has the closed
+#' form `diag_i = sum_j s_ij^2 v_j^2` and off-diagonal `s_ik^2 v_i v_k`.
+#'
+#' @param M The solved system matrix `A_noisy + lambda * I` (p x p).
+#' @param sigma_xtx p x p matrix of per-entry noise SDs on `X'X`.
+#' @param sigma_b Numeric vector of per-entry noise SDs on `X'y`.
+#' @param beta Numeric vector (the plug-in `v`, usually `dp_coef`).
+#'
+#' @return p x p approximate covariance matrix of `dp_coef` attributable to
+#'   mechanism noise only.
+#'
+#' @details
+#' Excludes sampling variance, the ridge shrinkage bias, and second-order
+#' noise-in-M effects; the counts noise does not enter the solve. Pure
+#' post-processing of public mechanism parameters: no privacy cost.
+#'
+#' @export
+ssp_noise_covariance <- function(M, sigma_xtx, sigma_b, beta) {
+  v <- as.numeric(beta)
+
+  d2 <- as.matrix(sigma_xtx)^2
+
+  var_na <- d2 * outer(v, v)
+  diag(var_na) <- as.numeric(d2 %*% (v^2))
+
+  m_inv <- solve(M)
+  m_inv %*% (diag(as.numeric(sigma_b)^2) + var_na) %*% t(m_inv)
+}
+
+
 #' Sufficient-Statistic Perturbation for the Linear Model
 #'
 #' Given a design matrix and outcome, adds analytic-Gaussian noise calibrated
@@ -777,7 +1360,9 @@ entry_bounds <- function(formula, design, data, clip_bounds) {
 #'   `colnames(X)`), `dp_n_records`, `dp_n_participants` (noised, clamped at
 #'   0), `lambda_used`, `gamma` (unit analytic sigma at
 #'   `(epsilon/3, delta/3)`), `sigma_max_xtx_diag`, `min_eigenvalue` (of the
-#'   solved system), `p`.
+#'   solved system), `sigma_xtx`/`sigma_b` (per-entry noise SDs actually
+#'   injected into `X'X`/`X'y`), `dp_noise_se` (first-order mechanism-noise SE
+#'   per coefficient), `p`.
 #'
 #' @details Budget split: equal thirds over the statistic groups
 #'   `{X'X, X'y, counts}`, each released at `(epsilon/3, delta/3)`
@@ -864,6 +1449,26 @@ ssp_gaussian_lm <- function(X, y, n_participants_true, k, bounds_x, bound_y,
 
   names(dp_coef) <- colnames(X)
 
+  # Mechanism-noise SE per coefficient: first-order propagation of the
+  # injected noise through the ridge solve. Pure post-processing of public
+  # mechanism parameters - no privacy cost, no RNG consumption.
+  sigma_xtx <- c1 * delta_xtx
+  sigma_b <- delta_xty * c2
+
+  dp_noise_se <- tryCatch(
+    sqrt(diag(ssp_noise_covariance(
+      M = a_noisy + lam * diag(p),
+      sigma_xtx = sigma_xtx,
+      sigma_b = sigma_b,
+      beta = dp_coef
+    ))),
+    error = function(e) {
+      warning("Noise-SE propagation failed: ", e$message)
+      rep(NA_real_, p)
+    }
+  )
+  names(dp_noise_se) <- colnames(X)
+
   list(
     dp_coef = dp_coef,
     dp_n_records = n_dp,
@@ -872,6 +1477,9 @@ ssp_gaussian_lm <- function(X, y, n_participants_true, k, bounds_x, bound_y,
     gamma = gam,
     sigma_max_xtx_diag = c1 * max(diag(delta_xtx)),
     min_eigenvalue = min_ev,
+    sigma_xtx = sigma_xtx,
+    sigma_b = sigma_b,
+    dp_noise_se = dp_noise_se,
     p = p
   )
 }

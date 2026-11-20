@@ -4,24 +4,162 @@
   "epsilons": [1, 2, 4, 8],
   "max_visits_per_participant": 6,
 
+  "logistic_defaults": {
+    "ridge_lambda": 0.05,
+    "n_floor": 500
+  },
+
+  "derived_vars": [
+    { "type": "ratio", "name": "MRI_HIPPO_ICV", "numerator": "ADNI_Hippocampus", "denominator": "ADNI_ICV" },
+    { "type": "ratio", "name": "MRI_ENT_ICV", "numerator": "ADNI_Entorhinal", "denominator": "ADNI_ICV" },
+    { "type": "ratio", "name": "MRI_MIDTEMP_ICV", "numerator": "ADNI_MidTemp", "denominator": "ADNI_ICV" },
+    { "type": "ratio", "name": "MRI_VENT_ICV", "numerator": "ADNI_Ventricles", "denominator": "ADNI_ICV" },
+    { "type": "ratio", "name": "MRI_WHOLEBRAIN_ICV", "numerator": "ADNI_WholeBrain", "denominator": "ADNI_ICV" },
+    { "type": "severity_fill", "name": "NPIQ_NPIKSEVFILL", "flag": "NPIQ_NPIK", "severity": "NPIQ_NPIKSEV" },
+    { "type": "cluster_sum", "name": "NPIQ_CLUSTER_MOOD", "items": ["NPIQ_NPID", "NPIQ_NPIE", "NPIQ_NPII"] },
+    { "type": "cluster_sum", "name": "NPIQ_CLUSTER_BEHAVIORAL", "items": ["NPIQ_NPIC", "NPIQ_NPIG", "NPIQ_NPIH", "NPIQ_NPIJ"] },
+    { "type": "cluster_sum", "name": "NPIQ_CLUSTER_SLEEP_APPETITE", "items": ["NPIQ_NPIK", "NPIQ_NPIL"] },
+    { "type": "cluster_sum", "name": "NPIQ_CLUSTER_PSYCHOSIS", "items": ["NPIQ_NPIA", "NPIQ_NPIB"] }
+  ],
+
+  "progression_outcomes": [
+    { "name": "PROG_CN_MCI_DEM", "baseline_dx_bl": ["CN", "SMC"], "event_dx": ["MCI", "Dementia"] },
+    { "name": "PROG_MCI_DEM", "baseline_dx_bl": ["EMCI", "LMCI"], "event_dx": ["Dementia"] },
+    { "name": "PROG_ANY_DEM", "baseline_dx_bl": ["CN", "SMC", "EMCI", "LMCI"], "event_dx": ["Dementia"] }
+  ],
+
   "longitudinal_models": [
     {
       "model_name": "ADNI_MMSE_NPIK_decline",
       "outcome": "ADNI_MMSE",
       "time": "ADNI_MONTH",
       "main_predictor": "NPIQ_NPIK",
-      "covariates": [
-        "ADNI_AGE",
-        "ADNI_PTGENDER",
-        "ADNI_PTEDUCAT",
-        "ADNI_APOE4",
-        "ADNI_DX_BL"
-      ],
-      "interaction": true
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "ADNI_MMSE_NPISCORE_decline",
+      "outcome": "ADNI_MMSE",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPISCORE",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPISCORE"]]
+    },
+    {
+      "model_name": "ADNI_MMSE_NPIKSEV_decline",
+      "outcome": "ADNI_MMSE",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIKSEVFILL",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIKSEVFILL"]]
+    },
+    {
+      "model_name": "ADNI_ADAS13_NPIK_decline",
+      "outcome": "ADNI_ADAS13",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "ADNI_CDRSB_NPIK_decline",
+      "outcome": "ADNI_CDRSB",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "ADNI_RAVLT_NPIK_decline",
+      "outcome": "ADNI_RAVLT_immediate",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "ADNI_MPACCDIGIT_NPIK_decline",
+      "outcome": "ADNI_mPACCdigit",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "MRI_HIPPO_ICV_NPIK_decline",
+      "outcome": "MRI_HIPPO_ICV",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "MRI_ENT_ICV_NPIK_decline",
+      "outcome": "MRI_ENT_ICV",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "MRI_MIDTEMP_ICV_NPIK_decline",
+      "outcome": "MRI_MIDTEMP_ICV",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "MRI_VENT_ICV_NPIK_decline",
+      "outcome": "MRI_VENT_ICV",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "MRI_WHOLEBRAIN_ICV_NPIK_decline",
+      "outcome": "MRI_WHOLEBRAIN_ICV",
+      "time": "ADNI_MONTH",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [["ADNI_MONTH", "NPIQ_NPIK"]]
+    },
+    {
+      "model_name": "ADNI_MMSE_NPIQ_clusters_decline",
+      "outcome": "ADNI_MMSE",
+      "time": "ADNI_MONTH",
+      "main_predictors": ["NPIQ_CLUSTER_MOOD", "NPIQ_CLUSTER_BEHAVIORAL", "NPIQ_CLUSTER_SLEEP_APPETITE", "NPIQ_CLUSTER_PSYCHOSIS"],
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"],
+      "interactions": [
+        ["ADNI_MONTH", "NPIQ_CLUSTER_MOOD"],
+        ["ADNI_MONTH", "NPIQ_CLUSTER_BEHAVIORAL"],
+        ["ADNI_MONTH", "NPIQ_CLUSTER_SLEEP_APPETITE"],
+        ["ADNI_MONTH", "NPIQ_CLUSTER_PSYCHOSIS"]
+      ]
     }
   ],
 
-  "logistic_models": [],
+  "logistic_models": [
+    {
+      "model_name": "logit_CN_to_MCI_or_dementia",
+      "outcome": "PROG_CN_MCI_DEM",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4"]
+    },
+    {
+      "model_name": "logit_MCI_to_dementia",
+      "outcome": "PROG_MCI_DEM",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4"]
+    },
+    {
+      "model_name": "logit_any_to_dementia",
+      "outcome": "PROG_ANY_DEM",
+      "main_predictor": "NPIQ_NPIK",
+      "covariates": ["ADNI_AGE", "ADNI_PTGENDER", "ADNI_PTEDUCAT", "ADNI_APOE4", "ADNI_DX_BL"]
+    }
+  ],
 
   "clip_bounds": {
     "ADNI_MMSE": [0, 30],
@@ -31,7 +169,21 @@
     "ADNI_APOE4": [0, 2],
     "NPIQ_NPIK": [0, 1],
     "NPIQ_NPIKSEV": [0, 3],
-    "NPIQ_NPISCORE": [0, 36]
+    "NPIQ_NPISCORE": [0, 36],
+    "ADNI_ADAS13": [0, 85],
+    "ADNI_CDRSB": [0, 18],
+    "ADNI_RAVLT_IMMEDIATE": [0, 75],
+    "ADNI_MPACCDIGIT": [-40, 10],
+    "MRI_HIPPO_ICV": [0.001, 0.01],
+    "MRI_ENT_ICV": [0.0005, 0.005],
+    "MRI_MIDTEMP_ICV": [0.005, 0.03],
+    "MRI_VENT_ICV": [0.004, 0.1],
+    "MRI_WHOLEBRAIN_ICV": [0.45, 0.9],
+    "NPIQ_NPIKSEVFILL": [0, 3],
+    "NPIQ_CLUSTER_MOOD": [0, 3],
+    "NPIQ_CLUSTER_BEHAVIORAL": [0, 4],
+    "NPIQ_CLUSTER_SLEEP_APPETITE": [0, 2],
+    "NPIQ_CLUSTER_PSYCHOSIS": [0, 2]
   },
 
   "categorical_vars": [
@@ -45,6 +197,20 @@
     "ADNI_AGE",
     "ADNI_PTEDUCAT",
     "NPIQ_NPIKSEV",
-    "NPIQ_NPISCORE"
+    "NPIQ_NPISCORE",
+    "ADNI_ADAS13",
+    "ADNI_CDRSB",
+    "ADNI_RAVLT_IMMEDIATE",
+    "ADNI_MPACCDIGIT",
+    "MRI_HIPPO_ICV",
+    "MRI_ENT_ICV",
+    "MRI_MIDTEMP_ICV",
+    "MRI_VENT_ICV",
+    "MRI_WHOLEBRAIN_ICV",
+    "NPIQ_NPIKSEVFILL",
+    "NPIQ_CLUSTER_MOOD",
+    "NPIQ_CLUSTER_BEHAVIORAL",
+    "NPIQ_CLUSTER_SLEEP_APPETITE",
+    "NPIQ_CLUSTER_PSYCHOSIS"
   ]
 }
